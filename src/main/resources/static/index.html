@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>旅行预算试算</title>
+  <style>
+    * { box-sizing: border-box }
+    body { margin: 0; background: #f4f6ef; color: #153b31; font: 16px/1.6 system-ui, sans-serif }
+    main { max-width: 960px; margin: 7vh auto; padding: 20px }
+    h1 { font-size: clamp(2rem, 6vw, 3.2rem); line-height: 1.2; margin: .5rem 0 }
+    h2, p { margin: .6rem 0 1rem }
+    small { letter-spacing: .08em }
+    section { display: grid; grid-template-columns: 3fr 2fr; gap: 18px; margin-top: 28px }
+    form, aside { background: white; padding: 26px; border-radius: 18px }
+    form { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 16px }
+    aside { background: #133f36; color: white; font-variant-numeric: tabular-nums }
+    input, button { padding: 10px; border-radius: 7px; border: 1px solid #b3c8be; width: 100%; min-width: 0; font: inherit; color: inherit }
+    input { margin-top: 5px; background: #fbfcf8 }
+    button { grid-column: 1 / -1; background: #c6ee98; border: none; cursor: pointer; font-weight: 700 }
+    button:hover { background: #aada77 }
+    button:disabled { cursor: progress; opacity: .6 }
+    strong { display: block; font-size: 2rem; overflow-wrap: anywhere }
+    dl { margin-top: 26px }
+    dl div { display: flex; justify-content: space-between; gap: 8px; border-top: 1px solid #53766c; padding: 10px 0 }
+    dd { margin: 0 }
+    #status { color: #c6ee98 }
+    #status[data-alert] { color: #ffd3a9 }
+    @media (max-width: 740px) { section { grid-template-columns: 1fr } main { margin: 10px auto } }
+    @media (max-width: 460px) { form { grid-template-columns: 1fr } }
+  </style>
+</head>
+<body>
+<main>
+  <small>TRAVEL AGENT &nbsp; / &nbsp; 仅本机试算</small>
+  <h1>这趟旅行要花多少？</h1>
+  <p>填入已知报价，查看总额和预算差额。所有金额以人民币元计，不查询实时价格，不产生订单。</p>
+  <section>
+    <form id="plan">
+      <label>出发日期<input type="date" name="departure" required value="2028-02-28"></label>
+      <label>返程日期<input type="date" name="returnDate" required value="2028-03-01"></label>
+      <label>出行人数<input type="number" name="travelers" min="1" max="100" required value="2"></label>
+      <label>房间数（自理填 0）<input type="number" name="rooms" min="0" max="100" required value="1"></label>
+      <label>全程总预算<input type="number" name="budgetCny" min="0" max="99999999.99" step=".01" required value="2000"></label>
+      <label>每人往返交通<input type="number" name="transportPerPersonCny" min="0" max="99999999.99" step=".01" required value="200.50"></label>
+      <label>每间房每晚<input type="number" name="roomPerNightCny" min="0" max="99999999.99" step=".01" required value="400"></label>
+      <label>每人每日其他花销<input type="number" name="dailyPerPersonCny" min="0" max="99999999.99" step=".01" required value="99.99"></label>
+      <button type="submit">计算预算</button>
+    </form>
+    <aside aria-live="polite">
+      <h2 id="duration">本次预估</h2>
+      <strong id="total">—</strong>
+      <p id="status"></p>
+      <dl id="parts"></dl>
+    </aside>
+  </section>
+</main>
+<script>
+  const form = document.querySelector('#plan');
+  const button = form.querySelector('button');
+  const statusLine = document.querySelector('#status');
+  const parts = document.querySelector('#parts');
+  const total = document.querySelector('#total');
+  const duration = document.querySelector('#duration');
+  const currency = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' });
+  let revision = 0;
+
+  function clearPreview() {
+    revision++;
+    statusLine.removeAttribute('data-alert');
+    statusLine.textContent = '请重新计算';
+    duration.textContent = '本次预估';
+    total.textContent = '—';
+    parts.replaceChildren();
+  }
+
+  async function calculate(event) {
+    event.preventDefault();
+    clearPreview();
+    const current = revision;
+    const plan = { action: 'PREVIEW' };
+    for (const field of form.querySelectorAll('input')) {
+      plan[field.name] = field.type === 'number' ? field.valueAsNumber : field.value;
+    }
+    button.disabled = true;
+    statusLine.textContent = '计算中…';
+    try {
+      const response = await fetch('/api/travel/preview', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(plan)
+      });
+      const data = await response.json();
+      if (current !== revision) return;
+      if (!response.ok) {
+        statusLine.setAttribute('data-alert', '');
+        statusLine.textContent = data.detail || '请检查输入';
+        return;
+      }
+      duration.textContent = data.days + ' 天 ' + data.nights + ' 晚';
+      total.textContent = currency.format(data.totalCny);
+      statusLine.toggleAttribute('data-alert', data.remainingCny < 0);
+      statusLine.textContent = (data.remainingCny < 0 ? '超出预算 ' : '剩余预算 ') + currency.format(Math.abs(data.remainingCny));
+      for (const [name, amount] of [['往返交通', data.transportCny], ['住宿', data.lodgingCny], ['每日开销合计', data.dailyExpensesCny]]) {
+        const row = document.createElement('div');
+        const label = document.createElement('dt');
+        const value = document.createElement('dd');
+        label.textContent = name;
+        value.textContent = currency.format(amount);
+        row.append(label, value);
+        parts.append(row);
+      }
+    } catch {
+      if (current === revision) statusLine.textContent = '试算失败，请检查本地服务';
+    } finally {
+      button.disabled = false;
+    }
+  }
+  form.addEventListener('input', clearPreview);
+  form.addEventListener('submit', calculate);
+  form.requestSubmit();
+</script>
+</body>
+</html>
